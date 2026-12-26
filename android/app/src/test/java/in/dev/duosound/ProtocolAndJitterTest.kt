@@ -129,6 +129,53 @@ class ProtocolAndJitterTest {
     }
 
     @Test
+    fun jitterBufferSkipsNonAudioWithoutFalseLossOrJitterChange() {
+        val jb = JitterBuffer(frameMs = 20, minTargetMs = 40)
+        // Mixed audio, heartbeat, and silence (including out-of-order arrival)
+        jb.push(0, byteArrayOf(0), 20_000_000L)
+        jb.markNonAudio(1) // heartbeat reply
+        jb.push(3, byteArrayOf(3), 40_000_000L) // audio arrived before silence marker 2
+        jb.markNonAudio(2) // out-of-order silence marker
+        val jitterBefore = jb.jitterMs
+
+        val f0 = jb.pop() as JitterBuffer.PopResult.Frame
+        val f3 = jb.pop() as JitterBuffer.PopResult.Frame
+        assertEquals(0L, f0.seq)
+        assertEquals(3L, f3.seq)
+        assertEquals(0L, jb.lostCount)
+        assertEquals(jitterBefore, jb.jitterMs)
+
+        // Heartbeat arrives between frames while already primed
+        jb.markNonAudio(4)
+        jb.push(5, byteArrayOf(5), 60_000_000L)
+        jb.push(6, byteArrayOf(6), 80_000_000L)
+        val jitterAfterPush = jb.jitterMs
+        jb.markNonAudio(7) // must not touch jitter estimate
+        assertEquals(jitterAfterPush, jb.jitterMs)
+
+        // Now drop real audio seq 8, keep non-audio seq 9, deliver audio seq 10
+        jb.markNonAudio(9)
+        jb.push(10, byteArrayOf(10), 100_000_000L)
+
+        assertEquals(5L, (jb.pop() as JitterBuffer.PopResult.Frame).seq)
+        assertEquals(6L, (jb.pop() as JitterBuffer.PopResult.Frame).seq)
+        val miss = jb.pop() as JitterBuffer.PopResult.Missing
+        assertEquals(8L, miss.seq)
+        assertEquals(1L, jb.lostCount)
+        assertEquals(10L, (jb.pop() as JitterBuffer.PopResult.Frame).seq)
+        assertEquals(1L, jb.lostCount) // non-audio seq 9 was skipped, not double-counted
+    }
+
+    @Test
+    fun jitterBufferBoundsNonAudioMarkers() {
+        val jb = JitterBuffer(frameMs = 20, maxCapacityFrames = 20)
+        for (seq in 0L until 500L) {
+            jb.markNonAudio(seq)
+        }
+        assertTrue("nonAudio markers must be bounded", jb.nonAudioMarkerCount <= 80)
+    }
+
+    @Test
     fun timeoutErrorExplainsFirewallAndHotspotIsolation() {
         val err = ControlClient.mapNetworkException("10.221.154.79", 65530, SocketTimeoutException("5000ms"))
         assertTrue(err is ControlError.Timeout)

@@ -1,5 +1,6 @@
 package `in`.dev.duosound.audio
 
+import java.util.TreeSet
 import kotlin.math.abs
 
 /**
@@ -20,6 +21,8 @@ class JitterBuffer(
     }
 
     private val packets = HashMap<Long, ByteArray>(maxCapacityFrames)
+    private val nonAudioSeqs = TreeSet<Long>()
+    private val maxNonAudioSeqs = (maxCapacityFrames * 4).coerceAtLeast(64)
     private var nextPlaySeq: Long = -1L
     private var primed = false
     private var syncDelayMs: Int = 0
@@ -58,6 +61,7 @@ class JitterBuffer(
     @Synchronized
     fun reset() {
         packets.clear()
+        nonAudioSeqs.clear()
         nextPlaySeq = -1L
         primed = false
         smoothedJitterMs = 0.0
@@ -65,6 +69,22 @@ class JitterBuffer(
         consecutiveLate = 0
         cleanFrames = 0
     }
+
+    /**
+     * Marks a sequence number that carried non-audio traffic (heartbeat reply or silence)
+     * so the buffer steps over it without counting packet loss or altering jitter estimates.
+     */
+    @Synchronized
+    fun markNonAudio(seq: Long) {
+        if (primed && seq < nextPlaySeq) return
+        nonAudioSeqs.add(seq)
+        while (nonAudioSeqs.size > maxNonAudioSeqs) {
+            nonAudioSeqs.pollFirst()
+        }
+    }
+
+    internal val nonAudioMarkerCount: Int
+        @Synchronized get() = nonAudioSeqs.size
 
     var autoSyncResyncs: Long = 0L
         private set
@@ -98,8 +118,10 @@ class JitterBuffer(
         if (packets.size > hardMax) {
             while (packets.size > targetFrames + 1) {
                 packets.remove(nextPlaySeq)
+                nonAudioSeqs.remove(nextPlaySeq)
                 nextPlaySeq++
             }
+            nonAudioSeqs.headSet(nextPlaySeq).clear()
             autoSyncResyncs++
         }
         return true
@@ -114,7 +136,12 @@ class JitterBuffer(
             }
             // Start at the oldest buffered packet so we respect the target depth
             nextPlaySeq = packets.keys.minOrNull() ?: nextPlaySeq
+            nonAudioSeqs.headSet(nextPlaySeq).clear()
             primed = true
+        }
+
+        while (nonAudioSeqs.remove(nextPlaySeq)) {
+            nextPlaySeq++
         }
 
         val pkt = packets.remove(nextPlaySeq)

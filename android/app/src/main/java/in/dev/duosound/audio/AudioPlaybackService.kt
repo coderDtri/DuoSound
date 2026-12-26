@@ -356,10 +356,12 @@ class AudioPlaybackService : Service() {
                 when (dec.header.flags) {
                     Protocol.FLAG_AUDIO -> jb.push(dec.header.seq, dec.payload)
                     Protocol.FLAG_SILENCE -> {
+                        jb.markNonAudio(dec.header.seq)
                         // Keepalive keeps session alive; if buffer drained, stay ready for instant re-prime
                         if (jb.currentBufferedFrames == 0) jb.reset()
                     }
                     Protocol.FLAG_HEARTBEAT -> {
+                        jb.markNonAudio(dec.header.seq)
                         val hb = Heartbeat.decode(dec.payload)
                         if (hb != null) {
                             val rtt = (System.currentTimeMillis() - hb.clientTsMs).toInt().coerceIn(0, 9999)
