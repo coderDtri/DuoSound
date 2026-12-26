@@ -27,13 +27,13 @@
 ## Video Overview
 
 <p align="center">
-  <a href="assets/duosound-overview.mp4">
-    <img src="assets/video-poster.png" alt="Watch the 18-second DuoSound v3.2 overview video" width="100%" />
+  <a href="https://github.com/coderDtri/DuoSound/releases/download/v3.2.1/duosound-overview.mp4">
+    <img src="assets/overview-preview.gif" alt="DuoSound 18-second overview preview (click for 720p MP4 with stereo audio)" width="100%" />
   </a>
 </p>
 
 <p align="center">
-  <sub>Click the preview to open the 18s 720p30 overview video with stereo audio (<a href="assets/duosound-overview.mp4"><code>assets/duosound-overview.mp4</code></a>).</sub>
+  <sub>Animated preview of the full 18s overview · <a href="https://github.com/coderDtri/DuoSound/releases/download/v3.2.1/duosound-overview.mp4"><b>Download / Watch 720p30 MP4 with stereo audio</b></a></sub>
 </p>
 
 ---
@@ -46,12 +46,12 @@
 
 ### 1. Windows 11 (Server)
 1. Put your laptop and Android devices on the **same Wi-Fi or phone hotspot**.
-2. Download and run **`DuoSound-v3.2.exe`** from [Releases](https://github.com/coderDtri/DuoSound/releases/latest) (or [build from source](#build-from-source)).
+2. Download and run **`DuoSound-v3.2.1.exe`** from [Releases](https://github.com/coderDtri/DuoSound/releases/latest) (or [build from source](#build-from-source)).
 3. Open the **DuoSound** icon in the system tray → **Show Pairing QR**.
 4. If the banner shows **Allow Firewall**, click it once to add rules for TCP `65530`, UDP `65531`, and UDP `65532` (Private + Public profiles).
 
 ### 2. Android (Client)
-1. Install **`DuoSound-v3.apk`** (Android 7.0+ / API 24–36, 16 KB page-size aligned).
+1. Install **`DuoSound-v3.2.1.apk`** (Android 7.0+ / API 24–36, 16 KB page-size aligned).
 2. Tap **Scan QR Code on Laptop** (or pick your PC from *Nearby Laptops*, or enter the IP + 6-char code manually).
 3. Tap **Allow screen-off playback (battery tip)** and set DuoSound to **Unrestricted** / **No restrictions** so audio keeps playing when the screen locks.
 4. Use the **0–500 ms Sync Delay** slider on each device to align wireless speakers together (laptop speakers always play live at `t = 0`).
