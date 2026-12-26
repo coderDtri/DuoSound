@@ -1,8 +1,10 @@
 package `in`.dev.duosound
 
+import `in`.dev.duosound.audio.AudioPlaybackService
 import `in`.dev.duosound.audio.JitterBuffer
 import `in`.dev.duosound.net.ControlClient
 import `in`.dev.duosound.net.ControlError
+import `in`.dev.duosound.net.DiscoveredServer
 import `in`.dev.duosound.protocol.Heartbeat
 import `in`.dev.duosound.protocol.PacketCodec
 import `in`.dev.duosound.protocol.PacketHeader
@@ -173,6 +175,20 @@ class ProtocolAndJitterTest {
             jb.markNonAudio(seq)
         }
         assertTrue("nonAudio markers must be bounded", jb.nonAudioMarkerCount <= 80)
+    }
+
+    @Test
+    fun reconnectDiscoveryFiltersCandidatesByHostAndFingerprint() {
+        val fp = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef_"
+        val same = DiscoveredServer("PC", "192.0.2.10", 65530, 65531, fp, "Beacon")
+        val movedMatch = DiscoveredServer("PC", "192.0.2.25", 65530, 65531, fp, "Beacon")
+        val movedMdnsNoFp = DiscoveredServer("PC", "192.0.2.26", 65530, 65531, "", "mDNS")
+        val movedWrongFp = DiscoveredServer("Other", "192.0.2.99", 65530, 65531, "wrong_fp", "Beacon")
+
+        assertFalse(AudioPlaybackService.isCandidateEligible(same, "192.0.2.10", 65530, fp))
+        assertTrue(AudioPlaybackService.isCandidateEligible(movedMatch, "192.0.2.10", 65530, fp))
+        assertTrue(AudioPlaybackService.isCandidateEligible(movedMdnsNoFp, "192.0.2.10", 65530, fp))
+        assertFalse(AudioPlaybackService.isCandidateEligible(movedWrongFp, "192.0.2.10", 65530, fp))
     }
 
     @Test

@@ -21,6 +21,8 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import `in`.dev.duosound.net.ControlClient
 import `in`.dev.duosound.net.ControlError
+import `in`.dev.duosound.net.DiscoveredServer
+import `in`.dev.duosound.net.ServerDiscovery
 import `in`.dev.duosound.protocol.Heartbeat
 import `in`.dev.duosound.protocol.PacketCodec
 import `in`.dev.duosound.protocol.PacketHeader
@@ -33,6 +35,8 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -75,6 +79,9 @@ class AudioPlaybackService : Service() {
         private set
 
     private var jitterBuffer: JitterBuffer? = null
+    private var reconnectDiscovery: ServerDiscovery? = null
+    private val discoveredServers = CopyOnWriteArrayList<DiscoveredServer>()
+    private val probedCandidates = ConcurrentHashMap<String, Long>()
 
     override fun onCreate() {
         super.onCreate()
@@ -126,6 +133,7 @@ class AudioPlaybackService : Service() {
 
     fun stopStreaming(reason: String = "Stopped", error: String? = null) {
         running.set(false)
+        stopReconnectDiscovery()
         val key = activeKey
         val sid = activeSessionId
         val p = activePairing
@@ -166,59 +174,133 @@ class AudioPlaybackService : Service() {
         }
     }
 
-    private fun runSessionLoop(pairing: SavedPairing) {
-        var backoffMs = 500L
-        while (running.get()) {
-            try {
-                emitStats(
-                    StreamStats(
-                        connected = false,
-                        status = if (backoffMs == 500L) "Connecting..." else "Reconnecting...",
-                        serverName = pairing.serverName
-                    )
-                )
-                val rec = ControlClient.reconnect(
-                    host = pairing.host,
-                    port = pairing.tcpPort,
-                    expectedFp = pairing.certFp,
-                    deviceId = pairing.deviceId,
-                    reconnectToken = pairing.reconnectToken
-                )
-                backoffMs = 500L
-                streamUdpSession(pairing, rec.sessionId, rec.key, rec.udpPort, rec.sampleRate, rec.channels, rec.frameMs)
-            } catch (e: ControlError.Revoked) {
-                stopStreaming("Unpaired", e.userMessage)
-                return
-            } catch (e: ControlError.CertMismatch) {
-                stopStreaming("Security error", e.userMessage)
-                return
-            } catch (e: ControlError) {
-                emitStats(
-                    StreamStats(
-                        connected = false,
-                        status = "Retrying in ${backoffMs / 1000.0}s...",
-                        serverName = pairing.serverName,
-                        error = e.userMessage
-                    )
-                )
-            } catch (e: Exception) {
-                emitStats(
-                    StreamStats(
-                        connected = false,
-                        status = "Reconnecting...",
-                        serverName = pairing.serverName,
-                        error = e.message ?: "Stream interrupted"
-                    )
-                )
+    private fun startReconnectDiscovery() {
+        if (!running.get()) return
+        synchronized(this) {
+            if (reconnectDiscovery != null || !running.get()) return
+            discoveredServers.clear()
+            probedCandidates.clear()
+            val disc = ServerDiscovery(this) { list ->
+                discoveredServers.clear()
+                discoveredServers.addAll(list)
             }
+            reconnectDiscovery = disc
+            disc.start()
+        }
+    }
 
-            if (!running.get()) break
-            try {
-                Thread.sleep(backoffMs)
-            } catch (_: InterruptedException) {
+    private fun stopReconnectDiscovery() {
+        val disc = synchronized(this) {
+            val d = reconnectDiscovery
+            reconnectDiscovery = null
+            d
+        }
+        disc?.stop()
+        discoveredServers.clear()
+        probedCandidates.clear()
+    }
+
+    private fun findVerifiedMovedServer(current: SavedPairing): SavedPairing? {
+        val nowMs = System.currentTimeMillis()
+        for (candidate in discoveredServers) {
+            if (!running.get()) return null
+            if (!isCandidateEligible(candidate, current.host, current.tcpPort, current.certFp)) continue
+            val key = "${candidate.host}:${candidate.tcpPort}"
+            val lastProbe = probedCandidates[key]
+            if (lastProbe != null && nowMs - lastProbe < 10_000L) continue
+            probedCandidates[key] = nowMs
+
+            // Never send the reconnect token until TLS peer certificate matches saved fingerprint.
+            val info = runCatching {
+                ControlClient.fetchInfo(candidate.host, candidate.tcpPort, expectedFp = current.certFp)
+            }.getOrNull() ?: continue
+
+            return current.copy(
+                host = candidate.host,
+                tcpPort = candidate.tcpPort,
+                udpPort = info.udpPort,
+                serverName = info.name
+            )
+        }
+        return null
+    }
+
+    private fun runSessionLoop(pairing: SavedPairing) {
+        var currentPairing = pairing
+        var failedAttempts = 0
+        var backoffMs = 500L
+        try {
+            while (running.get()) {
+                try {
+                    emitStats(
+                        StreamStats(
+                            connected = false,
+                            status = if (backoffMs == 500L) "Connecting..." else "Reconnecting...",
+                            serverName = currentPairing.serverName
+                        )
+                    )
+                    val rec = ControlClient.reconnect(
+                        host = currentPairing.host,
+                        port = currentPairing.tcpPort,
+                        expectedFp = currentPairing.certFp,
+                        deviceId = currentPairing.deviceId,
+                        reconnectToken = currentPairing.reconnectToken
+                    )
+                    failedAttempts = 0
+                    backoffMs = 500L
+                    stopReconnectDiscovery()
+                    streamUdpSession(currentPairing, rec.sessionId, rec.key, rec.udpPort, rec.sampleRate, rec.channels, rec.frameMs)
+                } catch (e: ControlError.Revoked) {
+                    stopStreaming("Unpaired", e.userMessage)
+                    return
+                } catch (e: ControlError.CertMismatch) {
+                    stopStreaming("Security error", e.userMessage)
+                    return
+                } catch (e: ControlError) {
+                    failedAttempts++
+                    emitStats(
+                        StreamStats(
+                            connected = false,
+                            status = if (failedAttempts >= 3) "Searching for laptop..." else "Retrying in ${backoffMs / 1000.0}s...",
+                            serverName = currentPairing.serverName,
+                            error = e.userMessage
+                        )
+                    )
+                } catch (e: Exception) {
+                    failedAttempts++
+                    emitStats(
+                        StreamStats(
+                            connected = false,
+                            status = if (failedAttempts >= 3) "Searching for laptop..." else "Reconnecting...",
+                            serverName = currentPairing.serverName,
+                            error = e.message ?: "Stream interrupted"
+                        )
+                    )
+                }
+
                 if (!running.get()) break
+                if (failedAttempts >= 3) {
+                    startReconnectDiscovery()
+                    val moved = findVerifiedMovedServer(currentPairing)
+                    if (moved != null) {
+                        currentPairing = moved
+                        activePairing = moved
+                        PairingStore(this).save(moved)
+                        stopReconnectDiscovery()
+                        failedAttempts = 0
+                        backoffMs = 500L
+                        continue
+                    }
+                }
+                try {
+                    Thread.sleep(backoffMs)
+                } catch (_: InterruptedException) {
+                    if (!running.get()) break
+                }
+                backoffMs = (backoffMs * 2).coerceAtMost(5000L)
             }
-            backoffMs = (backoffMs * 2).coerceAtMost(5000L)
+        } finally {
+            stopReconnectDiscovery()
         }
     }
 
@@ -569,5 +651,16 @@ class AudioPlaybackService : Service() {
         const val NOTIF_ID = 2001
         const val ACTION_START = "in.dev.duosound.START"
         const val ACTION_STOP = "in.dev.duosound.STOP"
+
+        internal fun isCandidateEligible(
+            candidate: DiscoveredServer,
+            currentHost: String,
+            currentPort: Int,
+            expectedFp: String
+        ): Boolean {
+            if (candidate.host == currentHost && candidate.tcpPort == currentPort) return false
+            if (candidate.certFp.isNotEmpty() && candidate.certFp != expectedFp) return false
+            return true
+        }
     }
 }
