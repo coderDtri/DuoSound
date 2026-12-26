@@ -192,6 +192,19 @@ class ProtocolAndJitterTest {
     }
 
     @Test
+    fun pairForbiddenMapsPairingLockedSeparately() {
+        val locked = ControlClient.mapPairForbidden("""{"error":"pairing_locked"}""")
+        assertTrue(locked is ControlError.PairingLocked)
+        assertTrue(locked.userMessage.contains("Pairing is locked on the laptop"))
+
+        val wrong = ControlClient.mapPairForbidden("""{"error":"wrong_code"}""")
+        assertTrue(wrong is ControlError.WrongCode)
+
+        val malformed = ControlClient.mapPairForbidden("not json")
+        assertTrue(malformed is ControlError.WrongCode)
+    }
+
+    @Test
     fun timeoutErrorExplainsFirewallAndHotspotIsolation() {
         val err = ControlClient.mapNetworkException("10.221.154.79", 65530, SocketTimeoutException("5000ms"))
         assertTrue(err is ControlError.Timeout)

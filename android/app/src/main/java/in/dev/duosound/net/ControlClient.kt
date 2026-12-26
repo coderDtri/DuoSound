@@ -65,6 +65,7 @@ sealed class ControlError(val userMessage: String) : Exception(userMessage) {
         "Security check failed: server certificate changed. Re-scan the QR code on the laptop."
     )
     class WrongCode : ControlError("Wrong pairing code. Check the 6-character code on your laptop.")
+    class PairingLocked : ControlError("Pairing is locked on the laptop. Unlock pairing on the laptop and try again.")
     class RateLimited(retryAfterSec: Int) : ControlError(
         "Too many wrong attempts. Wait ${retryAfterSec}s before trying again."
     )
@@ -205,6 +206,11 @@ object ControlClient {
         }
     }
 
+    internal fun mapPairForbidden(body: String): ControlError {
+        val err = runCatching { JSONObject(body).optString("error", "") }.getOrDefault("")
+        return if (err == "pairing_locked") ControlError.PairingLocked() else ControlError.WrongCode()
+    }
+
     fun pair(host: String, port: Int, expectedFp: String, code: String, deviceName: String): PairResult {
         try {
             val (conn, _) = openConnection(host, port, "/api/pair", "POST", expectedFp)
@@ -244,7 +250,7 @@ object ControlClient {
                             frameMs = frameMs
                         )
                     }
-                    403 -> throw ControlError.WrongCode()
+                    403 -> throw mapPairForbidden(body)
                     429 -> {
                         val retry = conn.getHeaderField("Retry-After")?.toIntOrNull() ?: 30
                         throw ControlError.RateLimited(retry)
