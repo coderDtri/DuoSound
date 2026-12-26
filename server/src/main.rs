@@ -89,7 +89,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let data_dir = args.data_dir.unwrap_or_else(default_data_dir);
     let cert = CertBundle::load_or_create(&data_dir)?;
-    let token_store = TokenStore::load(&data_dir)?;
+    let token_store = Arc::new(Mutex::new(TokenStore::load(&data_dir)?));
     let pairing_code = generate_pairing_code();
 
     if let Some(ref code_path) = args.write_code_file {
@@ -176,7 +176,7 @@ async fn main() -> anyhow::Result<()> {
         cert_fp: cert.cert_fp.clone(),
         pairing_code: Arc::clone(&pairing_code_arc),
         pairing_locked: Arc::clone(&pairing_locked),
-        token_store: Mutex::new(token_store),
+        token_store: Arc::clone(&token_store),
         rate_limiter: Mutex::new(RateLimiter::new()),
         sessions: Arc::clone(&sessions),
     });
@@ -241,6 +241,7 @@ async fn main() -> anyhow::Result<()> {
             dsp_controls,
             Arc::clone(&stop),
             sessions,
+            token_store,
             udp_sock_ui,
             data_dir,
         ));

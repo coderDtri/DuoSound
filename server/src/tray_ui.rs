@@ -6,10 +6,11 @@
 //! - Crisp 1:1 QR plate, animated 12-bar EQ visualizer, live Spatial 3D + EQ + Bitrate + Boost X200
 //! - Friendly device labels (Galaxy Tab A9+, Redmi 12 5G), Solo / All routing, Remove, Hide, Lock, Re-sync
 
+use crate::control_server::revoke_and_disconnect;
 use crate::dsp::{boost_pct_to_gain, DspControls, EqPreset, SpatialMode};
 use crate::net_info::{check_firewall_rules, preferred_lan_ip, request_firewall_fix, FirewallStatus};
 use crate::protocol::{build_qr_uri, DEFAULT_BEACON_PORT};
-use crate::security::generate_pairing_code;
+use crate::security::{generate_pairing_code, TokenStore};
 use crate::udp_engine::SessionManager;
 use qrcode::QrCode;
 use std::ptr;
@@ -202,6 +203,7 @@ pub struct TrayContext {
     pub dsp: Arc<DspControls>,
     pub stop: Arc<AtomicBool>,
     pub sessions: Arc<SessionManager>,
+    pub token_store: Arc<Mutex<TokenStore>>,
     pub udp_socket: Arc<UdpSocket>,
     pub data_dir: std::path::PathBuf,
     cached_ip: Mutex<String>,
@@ -229,6 +231,7 @@ impl TrayContext {
         dsp: Arc<DspControls>,
         stop: Arc<AtomicBool>,
         sessions: Arc<SessionManager>,
+        token_store: Arc<Mutex<TokenStore>>,
         udp_socket: Arc<UdpSocket>,
         data_dir: std::path::PathBuf,
     ) -> Self {
@@ -242,6 +245,7 @@ impl TrayContext {
             dsp,
             stop,
             sessions,
+            token_store,
             udp_socket,
             data_dir,
             cached_ip: Mutex::new("Detecting...".to_string()),
@@ -332,15 +336,20 @@ impl TrayContext {
     fn kick_device_index(&self, idx: usize) {
         let dev_id = self.rendered_device_ids.lock().ok().and_then(|v| v.get(idx).cloned());
         if let Some(id) = dev_id {
-            if self.sessions.solo_device().as_deref() == Some(id.as_str()) {
-                self.sessions.set_solo_device(None);
-            }
-            let bye_pkts = self.sessions.remove_device_with_disconnect(&id);
-            for (addr, wire) in bye_pkts {
-                let _ = self.udp_socket.try_send_to(&wire, addr);
-            }
-            if let Ok(mut n) = self.notice.lock() {
-                *n = Some("Device removed".to_string());
+            match revoke_and_disconnect(&self.token_store, &self.sessions, &id) {
+                Ok(bye_pkts) => {
+                    for (addr, wire) in bye_pkts {
+                        let _ = self.udp_socket.try_send_to(&wire, addr);
+                    }
+                    if let Ok(mut n) = self.notice.lock() {
+                        *n = Some("Device removed".to_string());
+                    }
+                }
+                Err(e) => {
+                    if let Ok(mut n) = self.notice.lock() {
+                        *n = Some(format!("Failed to save removal: {e}"));
+                    }
+                }
             }
         }
     }

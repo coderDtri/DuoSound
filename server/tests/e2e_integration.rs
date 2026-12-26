@@ -7,7 +7,7 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use duosound_server::audio_capture::SyntheticToneCapture;
-use duosound_server::control_server::{build_router, build_tls_config, AppState};
+use duosound_server::control_server::{build_router, build_tls_config, revoke_and_disconnect, AppState};
 use duosound_server::dsp::{DspControls, SpatialMode};
 use duosound_server::opus_codec::{Decoder, CHANNELS, SAMPLE_RATE};
 use duosound_server::protocol::{
@@ -49,6 +49,8 @@ struct RunningServer {
     handle: axum_server::Handle,
     pairing_locked: Arc<AtomicBool>,
     dsp_controls: Arc<DspControls>,
+    sessions: Arc<SessionManager>,
+    token_store: Arc<Mutex<TokenStore>>,
 }
 
 impl Drop for RunningServer {
@@ -63,7 +65,7 @@ async fn start_test_server(
     silence_after: Option<Duration>,
 ) -> RunningServer {
     let cert = CertBundle::load_or_create(data_dir).unwrap();
-    let token_store = TokenStore::load(data_dir).unwrap();
+    let token_store = Arc::new(Mutex::new(TokenStore::load(data_dir).unwrap()));
     let code = generate_pairing_code();
     let sessions = Arc::new(SessionManager::new(MAX_CLIENTS));
     let udp_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
@@ -77,7 +79,7 @@ async fn start_test_server(
         cert_fp: cert.cert_fp.clone(),
         pairing_code: Arc::new(Mutex::new(code.clone())),
         pairing_locked: Arc::clone(&pairing_locked),
-        token_store: Mutex::new(token_store),
+        token_store: Arc::clone(&token_store),
         rate_limiter: Mutex::new(RateLimiter::new()),
         sessions: Arc::clone(&sessions),
     });
@@ -99,10 +101,11 @@ async fn start_test_server(
 
     let udp_stop = Arc::clone(&stop);
     let udp_dsp = Arc::clone(&dsp_controls);
+    let udp_sessions = Arc::clone(&sessions);
     tokio::spawn(async move {
         let _ = run_udp_engine(
             udp_sock,
-            sessions,
+            udp_sessions,
             Box::new(tone),
             128_000,
             10,
@@ -148,6 +151,8 @@ async fn start_test_server(
         handle,
         pairing_locked,
         dsp_controls,
+        sessions,
+        token_store,
     }
 }
 
@@ -395,5 +400,44 @@ async fn e2e_audio_tone_multiclient_restart_and_security() {
     assert!(blocked.headers().contains_key("retry-after"));
 
     drop(srv2);
+    let _ = std::fs::remove_dir_all(data_dir);
+}
+
+#[tokio::test]
+async fn kick_device_revokes_token_and_blocks_reconnect() {
+    let data_dir = std::env::temp_dir().join(format!("duosound-kick-{}", generate_device_id()));
+    let srv = start_test_server(&data_dir, None).await;
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .build()
+        .unwrap();
+
+    let paired: serde_json::Value = client
+        .post(format!("https://127.0.0.1:{}/api/pair", srv.tcp_port))
+        .json(&serde_json::json!({ "code": srv.code, "device_name": "Phone" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let dev_id = paired["device_id"].as_str().unwrap().to_string();
+    let token = paired["reconnect_token"].as_str().unwrap().to_string();
+    assert_eq!(srv.sessions.count(), 1);
+
+    // Revoke token first and disconnect session (exact path used by tray kick_device_index)
+    let _bye = revoke_and_disconnect(&srv.token_store, &srv.sessions, &dev_id).unwrap();
+    assert_eq!(srv.sessions.count(), 0);
+
+    // Reconnecting with the old token MUST now return 403 Forbidden
+    let resp = client
+        .post(format!("https://127.0.0.1:{}/api/reconnect", srv.tcp_port))
+        .json(&serde_json::json!({ "device_id": dev_id, "reconnect_token": token }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+    drop(srv);
     let _ = std::fs::remove_dir_all(data_dir);
 }

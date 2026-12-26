@@ -261,11 +261,15 @@ impl TokenStore {
     }
 
     pub fn revoke(&mut self, device_id: &str) -> anyhow::Result<bool> {
-        let removed = self.devices.remove(device_id).is_some();
-        if removed {
-            self.save()?;
+        let Some(removed) = self.devices.remove(device_id) else {
+            return Ok(false);
+        };
+        if let Err(e) = self.save() {
+            // Keep in-memory state consistent with disk if save fails.
+            self.devices.insert(device_id.to_string(), removed);
+            return Err(e);
         }
-        Ok(removed)
+        Ok(true)
     }
 
     pub fn list(&self) -> Vec<PairedDeviceRecord> {

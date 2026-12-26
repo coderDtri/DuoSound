@@ -30,7 +30,7 @@ pub struct AppState {
     pub cert_fp: String,
     pub pairing_code: Arc<Mutex<String>>,
     pub pairing_locked: Arc<std::sync::atomic::AtomicBool>,
-    pub token_store: Mutex<TokenStore>,
+    pub token_store: Arc<Mutex<TokenStore>>,
     pub rate_limiter: Mutex<RateLimiter>,
     pub sessions: Arc<SessionManager>,
 }
@@ -324,6 +324,26 @@ async fn post_unpair(
         let _ = state.token_store.lock().unwrap().revoke(&req.device_id);
     }
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
+/// Revokes a device's persisted reconnect token first, then clears solo routing (if active)
+/// and removes its active UDP session, returning encrypted disconnect datagrams to send.
+/// If revoking or saving the token store fails, the session is left untouched.
+pub fn revoke_and_disconnect(
+    token_store: &Mutex<TokenStore>,
+    sessions: &SessionManager,
+    device_id: &str,
+) -> anyhow::Result<Vec<(SocketAddr, Vec<u8>)>> {
+    {
+        let mut store = token_store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("token store lock poisoned"))?;
+        store.revoke(device_id)?;
+    }
+    if sessions.solo_device().as_deref() == Some(device_id) {
+        sessions.set_solo_device(None);
+    }
+    Ok(sessions.remove_device_with_disconnect(device_id))
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
