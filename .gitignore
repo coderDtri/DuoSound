@@ -1,0 +1,50 @@
+# Build outputs
+dist/
+target/
+server/target/
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/local.properties
+*.apk
+*.aab
+*.exe
+*.msi
+*.so
+
+# Third-party fetched source (run scripts/fetch-opus.ps1 or .sh)
+third_party/
+*.tar.gz
+
+# Secrets, keys, and local runtime state (NEVER COMMIT)
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+*.crt
+*.env
+.env*
+.duosound-data/
+paired-devices.json
+server-cert.fp
+duosound-code*
+pairing-tokens*
+*.tmp
+*.corrupt
+logs/
+*.log
+
+# IDE / OS / temp
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/e2e/out/
+assets/_tmp_render/

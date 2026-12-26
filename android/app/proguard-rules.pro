@@ -1,0 +1,3 @@
+-keep class in.dev.duosound.audio.OpusDecoder { *; }
+-keep class in.dev.duosound.protocol.** { *; }
+-dontwarn org.bouncycastle.**
